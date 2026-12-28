@@ -1,0 +1,12 @@
+// Настройки Cloudflare. Для новой клиники поменяй name, database_name и database_id.
+{
+  "name": "zapis-klinika",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "keep_vars": true,
+  // База нужна для кнопок ✅ / ❌ и занятого времени. Таблица создаётся сама.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "zapis-klinika", "database_id": "vstav-id-bazy" }
+  ]
+}
