@@ -47,30 +47,64 @@
   };
 
   // ---------- Состояние ----------
-  const s = { tab: 'list', view: 'day', day: today(), find: '', edit: '', period: 30, bookings: [], ready: false };
+  const s = { tab: 'list', view: 'day', day: today(), find: '', edit: '', open: '', period: 30, bookings: [], ready: false };
   const settings = globalThis.AdminSettings({ save: (catalog) => api.setCatalog(catalog), render: () => render() }); // раздел «Настройки»
   const byTime = (a, b) => (a.date + a.time < b.date + b.time ? -1 : 1);
   const fresh = () => s.bookings.filter((b) => b.status === 'new' && !started(b)).sort(byTime);
   const unmarked = () => s.bookings.filter((b) => ['new', 'confirmed'].includes(b.status) && started(b)).sort(byTime).reverse();
 
   // ---------- Записи ----------
-  function record(b, withDate = false) {
-    const state = STATE[b.status]; const past = started(b); const act = (status, label, cls = '') => `<button type="button" class="btn ${cls}" data-act="status" data-id="${esc(b.id)}" data-to="${status}">${label}</button>`;
-    const visit = act('came', `${icon(I.yes)}Пришёл`, 'go') + act('missed', `${icon(I.no)}Не пришёл`);
-    const chip = `<span class="state ${b.status}">${icon(state[1])}${b.status === 'new' && past ? 'Не подтверждена' : state[0]}</span>`;
+  // Карточка пациента: видно главное и нужная сейчас кнопка. Телефон, цена, код и исправления — по нажатию
+  function visit(b) {
+    const past = started(b); const open = s.open === b.id || s.edit === b.id; const name = [b.firstName, b.lastName].filter(Boolean).join(' ');
+    const act = (status, label, cls = '') => `<button type="button" class="btn ${cls}" data-act="status" data-id="${esc(b.id)}" data-to="${status}">${label}</button>`;
     const link = (action, label) => `<button type="button" class="link" data-act="${action}" data-id="${esc(b.id)}" ${action === 'status' ? 'data-to="cancelled"' : ''}>${label}</button>`;
-    let buttons = '';
-    if (s.edit === b.id) buttons = visit + act('cancelled', 'Отменена');
-    else if (['came', 'missed'].includes(b.status)) buttons = chip + link('edit', 'Исправить');
-    else if (b.status === 'cancelled') buttons = chip + (past ? link('edit', 'Исправить') : act('confirmed', 'Вернуть'));
-    else if (past) buttons = visit + link('status', 'Отменить');
-    else if (b.status === 'new') buttons = act('confirmed', `${icon(I.yes)}Подтвердить`, 'go') + act('cancelled', 'Отменить');
-    else buttons = chip + link('status', 'Отменить');
-    const phone = b.phone ? `<a href="tel:${esc(b.phone.replace(/[^+\d]/g, ''))}">${esc(b.phone)}</a>` : '';
-    return `<article class="rec"><time datetime="${b.date}T${b.time}">${b.time}${withDate ? `<small>${weekday(b.date)}, ${short(b.date)}</small>` : ''}</time><div><h3>${esc([b.firstName, b.lastName].filter(Boolean).join(' '))}</h3>
-      <p>${esc(serviceName(b.serviceId))}${b.people > 1 ? `, ${plural(b.people, 'человек', 'человека', 'человек')}` : ''}${b.price == null ? '' : `, ${core.service(b.serviceId)?.exact ? '' : 'от '}${money(b.price)}`}</p>
-      <p>${phone}${b.code ? `${phone ? ' · ' : ''}<span style="white-space:nowrap">${esc(b.code)}</span>` : ''}</p>${b.notes ? `<p>«${esc(b.notes)}»</p>` : ''}</div><div class="do">${buttons}</div></article>`;
+    const came = act('came', `${icon(I.yes)}Пришёл`, 'go') + act('missed', 'Не пришёл'); const settled = ['came', 'missed', 'cancelled'].includes(b.status);
+    const quick = s.edit === b.id ? came + act('cancelled', 'Отменена') : settled ? '' : past ? came : b.status === 'new' ? act('confirmed', `${icon(I.yes)}Подтвердить`, 'go') + act('cancelled', 'Отменить') : '';
+    const extra = s.edit === b.id ? '' : settled ? (b.status === 'cancelled' && !past ? act('confirmed', 'Вернуть запись') : link('edit', 'Исправить отметку')) : past || b.status === 'confirmed' ? link('status', 'Отменить запись') : '';
+    const [label, sign] = STATE[b.status]; const phone = b.phone ? b.phone.replace(/[^+\d]/g, '') : '';
+    const row = (title, value) => (value ? `<div><dt>${title}</dt><dd>${value}</dd></div>` : '');
+    return `<article class="visit ${b.status} ${open ? 'open' : ''}"><div class="head"><button type="button" class="who" data-act="more" data-id="${esc(b.id)}" aria-expanded="${open}">
+        <span class="face" aria-hidden="true">${esc((b.firstName || '?')[0] + (b.lastName || '')[0] || '')}</span><span class="txt"><b>${esc(name)}</b><span>${esc(serviceName(b.serviceId))}</span>${quick && (!past || b.status !== 'new') ? '' : `<em>${icon(sign)}${b.status === 'new' ? 'Не подтверждена' : label}</em>`}</span></button>
+        ${phone ? `<a class="call" href="tel:${esc(phone)}" aria-label="Позвонить: ${esc(name)}">${icon(I.call)}</a>` : ''}</div>
+      ${quick ? `<div class="quick">${quick}</div>` : ''}
+      ${open ? `<div class="more"><dl>${row('Телефон', phone && `<a href="tel:${esc(phone)}">${esc(b.phone)}</a>`)}${row('Цена', b.price == null ? 'по договорённости' : `${core.service(b.serviceId)?.exact ? '' : 'от '}${money(b.price)}`)}${row('Человек', b.people > 1 ? b.people : '')}${row('Комментарий', esc(b.notes || ''))}${row('Код', esc(b.code || ''))}</dl>${extra}</div>` : ''}</article>`;
   }
+  const slot = (time, body, cls = '') => `<div class="slot ${cls}"><time>${time}</time><div>${body}</div></div>`;
+  // Список по датам: новые заявки, неотмеченные и поиск
+  function byDates(list) {
+    const days = [...new Set(list.map((b) => b.date))];
+    return days.map((d) => `<h2 class="date">${d === today() ? 'Сегодня, ' : ''}${weekday(d)}, ${human(d)}</h2><div class="hours">${list.filter((b) => b.date === d).map((b) => slot(b.time, visit(b))).join('')}</div>`).join('');
+  }
+  const until = (m) => (m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
+
+  function viewDay() {
+    const clock = core.now(); const isToday = s.day === clock.date; const first = num(s.day) - (new Date(`${s.day}T00:00:00Z`).getUTCDay() + 6) % 7;
+    const active = (d) => s.bookings.filter((b) => b.date === d && b.status !== 'cancelled');
+    // Полоска под числом показывает, насколько день заполнен
+    const week = Array.from({ length: 7 }, (_, i) => iso(first + i)).map((d) => {
+      const n = active(d).length; const places = core.hours(d).length * CFG.patientsPerSlot; const fill = Math.min(100, Math.round(n / Math.max(places, n, 1) * 100));
+      return `<button type="button" class="${places || n ? '' : 'shut'} ${d === clock.date ? 'today' : ''}" data-act="day" data-day="${d}" aria-pressed="${d === s.day}" aria-label="${weekday(d)}, ${human(d)}, ${places || n ? plural(n, 'запись', 'записи', 'записей') : 'выходной'}"><span>${weekday(d)}</span><b>${Number(d.slice(8))}</b><u><i style="width:${fill}%"></i></u></button>`;
+    }).join('');
+    const live = active(s.day).sort(byTime); const gone = s.bookings.filter((b) => b.date === s.day && b.status === 'cancelled').sort(byTime);
+    const times = [...new Set([...core.hours(s.day), ...live.map((b) => b.time)])].sort(); const places = Math.max(core.hours(s.day).length * CFG.patientsPerSlot, live.length);
+    const ahead = isToday ? live.find((b) => core.minutes(b.time) > clock.minutes) : null; const count = (x) => live.filter((b) => b.status === x).length;
+    const marks = [count('came') && `пришли ${count('came')}`, count('missed') && `не пришли ${count('missed')}`].filter(Boolean).join(', ');
+    const map = times.map((t) => { const b = live.find((x) => x.time === t); return `<i class="${b ? b.status : ''}"></i>`; }).join('');
+    const top = ahead ? `<p>Следующий через ${until(core.minutes(ahead.time) - clock.minutes)}</p><h2>${ahead.time} · ${esc(ahead.firstName)} ${esc(ahead.lastName || '')}</h2>`
+      : `<p>${s.day < clock.date ? 'День прошёл' : isToday ? (live.length ? 'На сегодня приёмы закончились' : 'Сегодня') : dayAhead(s.day)}</p><h2>${live.length ? plural(live.length, 'запись', 'записи', 'записей') : 'Записей нет'}</h2>`;
+    let line = !isToday; const rows = times.map((t) => {
+      const m = core.minutes(t); const here = live.filter((b) => b.time === t); const free = CFG.patientsPerSlot - here.length; let out = '';
+      if (!line && m > clock.minutes) { line = true; out += `<div class="now"><time>${String(Math.floor(clock.minutes / 60)).padStart(2, '0')}:${String(clock.minutes % 60).padStart(2, '0')}</time><span>сейчас</span></div>`; }
+      const future = s.day > clock.date || (isToday && m > clock.minutes);
+      return out + here.map((b) => slot(t, visit(b))).join('') + (free > 0 && future ? slot(t, `Свободно${CFG.patientsPerSlot > 1 ? `, мест: ${free}` : ''}`, 'free') : '');
+    }).join('');
+    return `<section class="weekbox"><div class="month"><b>${MONTH[Number(s.day.slice(5, 7)) - 1]} ${s.day.slice(0, 4)}</b>${isToday ? '' : `<button type="button" class="link" data-act="day" data-day="${clock.date}">Сегодня</button>`}<button type="button" class="arrow" data-act="shift" data-by="-7" aria-label="Прошлая неделя">${icon(I.left)}</button><button type="button" class="arrow" data-act="shift" data-by="7" aria-label="Следующая неделя">${icon(I.right)}</button></div><div class="week">${week}</div></section>
+      ${times.length ? `<section class="next">${top}<div class="map" aria-hidden="true">${map}</div><small>Занято ${live.length} из ${places}${marks ? `, ${marks}` : ''}</small></section><div class="hours">${rows}</div>` : '<p class="empty">Выходной. Записаться на этот день нельзя.</p>'}
+      ${gone.length ? `<details class="gone"><summary>Отменённые: ${gone.length}</summary><div class="hours">${gone.map((b) => slot(b.time, visit(b))).join('')}</div></details>` : ''}`;
+  }
+  const MONTH = 'Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь'.split(' ');
+  const dayAhead = (d) => { const n = num(d) - num(today()); return n === 1 ? 'Завтра' : `Через ${plural(n, 'день', 'дня', 'дней')}`; };
 
   function viewList() {
     const news = fresh(); const wait = unmarked(); const find = s.find.trim().toLowerCase(); const digits = find.replace(/\D/g, '');
@@ -78,20 +112,11 @@
     let body;
     if (find) {
       const list = s.bookings.filter((b) => `${b.firstName} ${b.lastName} ${b.code}`.toLowerCase().includes(find) || (digits.length > 3 && (b.phone || '').replace(/\D/g, '').includes(digits))).sort(byTime).reverse();
-      body = list.length ? `<p class="soft">Найдено: ${list.length}</p><div class="list">${list.slice(0, 50).map((b) => record(b, true)).join('')}</div>` : '<p class="empty">Никого не нашли. Проверьте имя или номер.</p>';
-    } else if (s.view === 'new') body = news.length ? `<div class="list">${news.map((b) => record(b, true)).join('')}</div>` : '<p class="empty">Новых заявок нет.</p>';
-    else if (s.view === 'mark') body = wait.length ? `<p class="soft">Приём уже был. Отметьте, кто пришёл, и дашборд станет точным.</p><div class="list">${wait.map((b) => record(b, true)).join('')}</div>` : '<p class="empty">Всё отмечено.</p>';
-    else {
-      const start = num(s.day) - (new Date(`${s.day}T00:00:00Z`).getUTCDay() + 6) % 7;
-      const week = Array.from({ length: 7 }, (_, i) => iso(start + i)).map((d) => { const n = s.bookings.filter((b) => b.date === d && b.status !== 'cancelled').length; return `<button type="button" class="day ${core.hours(d).length || n ? '' : 'shut'} ${d === today() ? 'today' : ''}" data-act="day" data-day="${d}" aria-pressed="${d === s.day}" aria-label="${weekday(d)}, ${human(d)}, ${plural(n, 'запись', 'записи', 'записей')}"><span>${weekday(d)}</span><b>${Number(d.slice(8))}</b><span>${n || '–'}</span></button>`; }).join('');
-      const list = s.bookings.filter((b) => b.date === s.day).sort((a, b) => (a.status === 'cancelled') - (b.status === 'cancelled') || byTime(a, b)); const live = list.filter((b) => b.status !== 'cancelled'); const count = (x) => list.filter((b) => b.status === x).length;
-      const total = [plural(live.length, 'запись', 'записи', 'записей'), count('came') && `пришли ${count('came')}`, count('missed') && `не пришли ${count('missed')}`].filter(Boolean).join(', ');
-      body = `<div class="week"><button type="button" data-act="shift" data-by="-7" aria-label="Прошлая неделя">${icon(I.left)}</button>${week}<button type="button" data-act="shift" data-by="7" aria-label="Следующая неделя">${icon(I.right)}</button></div>
-        <div class="top"><h2>${s.day === today() ? 'Сегодня, ' : ''}${weekday(s.day)}, ${human(s.day)}</h2>${s.day === today() ? `<span class="soft">${total}</span>` : `<span class="soft">${total}</span><button type="button" class="link" data-act="day" data-day="${today()}">К сегодня</button>`}</div>
-        ${list.length ? `<div class="list">${list.map((b) => record(b)).join('')}</div>` : `<p class="empty">${core.hours(s.day).length ? 'На этот день записей нет.' : 'Выходной.'}</p>`}`;
-    }
-    return `<h1>Записи</h1><div class="tabs" role="group" aria-label="Что показать">${tab('day', 'По дням')}${tab('new', 'Новые', news.length)}${tab('mark', 'Отметить приход', wait.length)}</div>
-      <input class="search" type="search" id="find" placeholder="Найти по имени, телефону или коду" aria-label="Найти пациента" value="${esc(s.find)}">${body}`;
+      body = list.length ? `<p class="soft">Найдено: ${list.length}${list.length > 50 ? ', показаны последние 50' : ''}</p>${byDates(list.slice(0, 50))}` : '<p class="empty">Никого не нашли. Проверьте имя или номер.</p>';
+    } else if (s.view === 'new') body = news.length ? byDates(news) : '<p class="empty">Новых заявок нет. Когда пациент запишется, заявка появится здесь.</p>';
+    else if (s.view === 'mark') body = wait.length ? `<p class="soft">Приём уже был. Отметьте, кто пришёл, и дашборд станет точным.</p>${byDates(wait)}` : '<p class="empty">Всё отмечено.</p>';
+    else body = viewDay();
+    return `<div class="top"><h1>Записи</h1><label class="find">${icon(I.find)}<input type="search" id="find" placeholder="Имя, телефон или код" aria-label="Найти пациента" value="${esc(s.find)}"></label></div><div class="seg wide3" role="group" aria-label="Что показать">${tab('day', 'По дням')}${tab('new', 'Новые', news.length)}${tab('mark', 'Отметить', wait.length)}</div>${body}`;
   }
 
   // ---------- Дашборд ----------
@@ -162,9 +187,12 @@
     } catch (e) { login(e.status === 401 ? '' : problem(e)); }
   }
 
+  // Новый день мягко проявляется, а неделя остаётся на месте
+  const slide = () => document.querySelectorAll('main .next, main > .hours').forEach((el) => el.classList.add('fresh'));
   const actions = {
     tab: (d) => { s.tab = d.tab; settings.reset(); render(true); scrollTo(0, 0); },
-    view: (d) => { s.view = d.view; s.find = ''; s.edit = ''; render(); }, day: (d) => { s.day = d.day; s.edit = ''; render(); }, shift: (d) => { s.day = iso(num(s.day) + Number(d.by)); render(); },
+    view: (d) => { s.view = d.view; s.find = ''; s.edit = ''; s.open = ''; render(true); }, day: (d) => { s.day = d.day; s.edit = ''; s.open = ''; render(); slide(); }, shift: (d) => { s.day = iso(num(s.day) + Number(d.by)); s.open = ''; render(); slide(); },
+    more: (d) => { s.open = s.open === d.id ? '' : d.id; s.edit = ''; render(); document.querySelector(`[data-act=more][data-id="${CSS.escape(d.id)}"]`)?.focus({ preventScroll: true }); },
     edit: (d) => { s.edit = d.id; render(); }, period: (d) => { s.period = Number(d.period); render(true); }, mark: () => { s.tab = 'list'; s.view = 'mark'; s.find = ''; render(); scrollTo(0, 0); },
     async status(d) {
       const b = s.bookings.find((x) => x.id === d.id);
