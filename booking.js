@@ -1,5 +1,5 @@
 // ===== УНИВЕРСАЛЬНАЯ ОНЛАЙН-ЗАПИСЬ =====
-// Настройки клиники — в config.js, он подключается раньше этого файла.
+// Настройки клиники — в config.js, дизайны — в designs.js. Они подключаются раньше этого файла.
 //   <button data-booking>Записаться</button>             — открывает окно записи
 //   <button data-booking="implant">Записаться</button>   — сразу с выбранной услугой (id из config.js)
 //   <button data-booking-group="kids">Детям</button>     — описание направления с ценами (id направления из config.js)
@@ -15,22 +15,20 @@ globalThis.BookingCore = (() => {
   const dayNumber = (date) => Math.round(Date.parse(`${date}T00:00:00Z`) / 86400000);
 
   // Который час сейчас в клинике
+  let clock;
   function now() {
-    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    clock ||= new Intl.DateTimeFormat('en-GB', {
       timeZone: cfg().timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-    }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+    });
+    const parts = Object.fromEntries(clock.formatToParts(new Date()).map((p) => [p.type, p.value]));
     return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
   }
 
-  // Все часы приёма в этот день, на которые ещё можно записаться
-  function slots(date) {
+  // Все часы приёма в этот день по расписанию, прошедшие тоже
+  function hours(date) {
     const c = cfg();
-    const day = dayNumber(date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(day) || new Date(day * 86400000).toISOString().slice(0, 10) !== date) return [];
-    const current = now();
-    const ahead = day - dayNumber(current.date);
     const rule = c.schedule[new Date(`${date}T00:00:00Z`).getUTCDay()];
-    if (!rule || ahead < 0 || ahead > c.maxDaysAhead || c.daysOff.includes(date)) return [];
+    if (!rule || c.daysOff.includes(date)) return [];
     let list = [];
     if (Array.isArray(rule)) list = rule;
     else {
@@ -40,7 +38,17 @@ globalThis.BookingCore = (() => {
         if (!breaks.some(([from, to]) => m < to && m + rule.step > from)) list.push(toTime(m));
       }
     }
-    return list.filter((time) => ahead * 1440 + minutes(time) >= current.minutes + c.minHoursAhead * 60);
+    return list;
+  }
+  // Часы, на которые ещё можно записаться
+  function slots(date) {
+    const c = cfg();
+    const day = dayNumber(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(day) || new Date(day * 86400000).toISOString().slice(0, 10) !== date) return [];
+    const current = now();
+    const ahead = day - dayNumber(current.date);
+    if (ahead < 0 || ahead > c.maxDaysAhead) return [];
+    return hours(date).filter((time) => ahead * 1440 + minutes(time) >= current.minutes + c.minHoursAhead * 60);
   }
 
   const service = (id) => cfg().services.flatMap((g) => g.items).find((s) => s.id === id) || null;
@@ -55,7 +63,64 @@ globalThis.BookingCore = (() => {
     return { full, amount: cut(full), from: !item.exact }; // from — показывать «от …»: точная сумма после осмотра
   }
 
-  return { now, slots, service, text, price, dayNumber };
+  // ---------- То, что владелец меняет в панели: услуги, цены, расписание, контакты ----------
+  const OWN = ['discount', 'patientsPerSlot', 'schedule', 'daysOff', 'services'];
+  let base = null; // то, что написано в config.js
+  const catalog = () => { const c = cfg(); return { clinic: { phone: c.clinic.phone, address: c.clinic.address, hours: c.clinic.hours }, ...Object.fromEntries(OWN.map((k) => [k, c[k]])) }; };
+  // Накладывает сохранённые настройки поверх config.js; без них остаётся config.js
+  function apply(saved) {
+    const c = cfg(); base ||= catalog();
+    const next = { ...base, ...(saved || {}) };
+    c.clinic = { ...c.clinic, ...base.clinic, ...next.clinic };
+    OWN.forEach((k) => { c[k] = next[k]; });
+    return catalog();
+  }
+  // Проверка перед сохранением: одна и та же в демо и на сервере. Лишние поля отбрасываются
+  function checkCatalog(input) {
+    const fail = (text) => { throw Object.assign(new Error('catalog'), { status: 400, text }); };
+    const langs = ['ru', 'uz', 'en'];
+    const words = (value, max, label) => {
+      const source = typeof value === 'string' ? { ru: value } : value || {};
+      const out = Object.fromEntries(langs.map((l) => [l, String(source[l] ?? '').trim().slice(0, max)]).filter(([, v]) => v));
+      if (label && !out.ru) fail(`${label}: заполните русский текст.`);
+      return out;
+    };
+    const number = (value, label, from, to) => { if (!Number.isInteger(value) || value < from || value > to) fail(`${label}: введите число от ${from} до ${to}.`); return value; };
+    const time = (value) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fail('Проверьте время в расписании.'));
+    const id = (value) => (/^[a-z0-9-]{1,40}$/.test(value) ? value : fail('Неверный код услуги.'));
+    if (!input || !Array.isArray(input.services) || !input.services.length || input.services.length > 20) fail('Нужно хотя бы одно направление, но не больше 20.');
+    const seen = new Set();
+    const services = input.services.map((g) => ({
+      id: id(g.id), icon: String(g.icon || 'tooth').slice(0, 20), title: words(g.title, 80, 'Название направления'), about: words(g.about, 400),
+      items: (Array.isArray(g.items) ? g.items : []).slice(0, 80).map((s) => {
+        const name = words(s.name, 120, 'Название услуги'); if (seen.has(id(s.id))) fail('Код услуги повторяется.'); seen.add(s.id);
+        const price = s.price == null ? null : number(s.price, name.ru, 0, 1000000000);
+        const out = { id: s.id, name, price };
+        if (price != null && s.max) { out.max = number(s.max, name.ru, 0, 1000000000); if (out.max <= price) fail(`${name.ru}: цена «до» должна быть больше цены «от».`); }
+        if (['tooth', 'canal', 'cavity'].includes(s.unit)) out.unit = s.unit;
+        if (price != null && s.extraPerson) out.extraPerson = number(s.extraPerson, name.ru, 0, 1000000000);
+        ['exact', 'priceOnly', 'off'].forEach((k) => { if (s[k]) out[k] = true; });
+        return out;
+      })
+    }));
+    if (!services.some((g) => g.items.some((s) => !s.off && !s.priceOnly))) fail('Оставьте хотя бы одну услугу, на которую можно записаться.');
+    const schedule = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => {
+      const rule = input.schedule?.[d]; if (!rule) return [d, null];
+      if (Array.isArray(rule)) return [d, rule.slice(0, 60).map(time)];
+      const out = { from: time(rule.from), to: time(rule.to), step: number(rule.step, 'Длина приёма', 10, 480), breaks: (rule.breaks || []).slice(0, 5).map((b) => [time(b[0]), time(b[1])]) };
+      if (minutes(out.to) - minutes(out.from) < out.step) fail('Рабочий день короче одного приёма.');
+      if (out.breaks.some(([a, z]) => minutes(z) <= minutes(a))) fail('Перерыв должен заканчиваться позже, чем начинается.');
+      return [d, out];
+    }));
+    const phone = String(input.clinic?.phone ?? '').trim().slice(0, 40); if (phone.replace(/\D/g, '').length < 7) fail('Проверьте телефон клиники.');
+    return {
+      clinic: { phone, address: words(input.clinic.address, 200, 'Адрес'), hours: words(input.clinic.hours, 200) }, services, schedule,
+      discount: number(input.discount, 'Скидка', 0, 50), patientsPerSlot: number(input.patientsPerSlot, 'Пациентов на одно время', 1, 20),
+      daysOff: [...new Set((Array.isArray(input.daysOff) ? input.daysOff : []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(0, 100)
+    };
+  }
+
+  return { apply, checkCatalog, now, hours, slots, service, text, price, dayNumber, minutes };
 })();
 
 // ---------- Окно записи (только в браузере) ----------
@@ -64,6 +129,13 @@ if (typeof document !== 'undefined') (() => {
   const BASE = (document.currentScript?.src || '').replace(/[^/]*$/, ''); // папка, где лежит booking.js
   const core = globalThis.BookingCore;
   if (!CFG) { console.error('Запись: сначала подключи config.js, потом booking.js'); return; }
+  const DESIGNS = globalThis.BookingDesigns || { TEXT: {}, BASE: '', list: {} };
+  // Просмотр в панели владельца: заявка не отправляется, как в демо
+  const query = new URLSearchParams(location.search);
+  const PREVIEW = globalThis.BOOKING_PREVIEW || (query.has('preview') ? { design: query.get('design'), color: Number(query.get('color')) || 0 } : null);
+  const DEMO = CFG.apiUrl === 'demo' || Boolean(PREVIEW);
+  // Демо-заявки лежат только в этом браузере: так их видно в демо-панели
+  const demoList = () => { try { return JSON.parse(localStorage.getItem('zapisDemo')) || []; } catch { return []; } };
 
   const TEXTS = {
     ru: {
@@ -365,16 +437,19 @@ if (typeof document !== 'undefined') (() => {
   // Язык спрашиваем только при первом входе на сайт (welcome в config.js). На компьютере услуги, день и время — на одном экране.
   const STEP = { lang: 1, cats: 1, about: 1, items: 1, people: 1, days: 2, times: 2, form: 3 };
   const INTRO = ['lang', 'cats', 'about'];
-  const FIRST = CFG.services.length > 1 ? 'cats' : 'about';
+  let FIRST = CFG.services.length > 1 ? 'cats' : 'about';
   const LANG_NAMES = { ru: 'Русский', uz: 'O‘zbekcha', en: 'English' };
   const LANG_ASK = { ru: 'Выберите язык', uz: 'Tilni tanlang', en: 'Choose your language' };
   const bookable = (group) => group.items.filter((s) => !s.priceOnly); // priceOnly — только в списке цен, записаться отдельно нельзя
 
   class Booking {
-    constructor(host, inline, start = false) {
+    constructor(host, inline, start = false, design = {}) {
       this.inline = inline;
       this.start = start; // страница, где только форма
       this.root = host.attachShadow({ mode: 'open' });
+      this.h = { esc, icon, ICONS, NEXT, core, CFG, DEMO, bookable };
+      this.look = DESIGNS.list[design.design] || null; // null — прежний вид
+      this.askLang = start && CFG.languages.length > 1;
       const th = CFG.theme;
       const mix = (color, share) => `color-mix(in srgb, ${color} ${share}%, ${th.background})`;
       const vars = {
@@ -383,14 +458,22 @@ if (typeof document !== 'undefined') (() => {
         '--on-accent': textOn(th.accent), '--on-dark': textOn(th.dark), '--on-btn': textOn(th.button), '--accent-text': readable(th.accent, th.dark),
         '--tint': mix(th.accent, 17), '--line': mix(th.dark, 13), '--soft-text': mix(th.dark, 70), '--off': mix(th.dark, 38), '--shade': `color-mix(in srgb, ${th.dark} 45%, transparent)`
       };
-      if (th.fontUrl && !document.querySelector('link[data-booking-font]')) { // шрифт подключается один раз на страницу
-        const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: th.fontUrl }); link.dataset.bookingFont = ''; document.head.append(link);
+      const fontUrl = this.look ? this.look.fontUrl : th.fontUrl;
+      if (fontUrl && ![...document.querySelectorAll('link[data-booking-font]')].some((l) => l.href === fontUrl)) { // шрифт подключается один раз на страницу
+        const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: fontUrl }); link.dataset.bookingFont = ''; document.head.append(link);
       }
       if (th.fontTitle === 'inherit') vars['--title'] = vars['--text'];
-      this.root.innerHTML = `<style>${CSS}</style>${inline ? `<div class="inline ${start ? 'start' : ''}">` : '<dialog aria-labelledby="h">'}<div class="panel"></div>${inline ? '</div>' : '</dialog>'}`;
+      this.root.innerHTML = `<style>${CSS}${this.look ? DESIGNS.BASE + this.look.css : ''}</style>${inline ? `<div class="inline ${start ? 'start' : ''}">` : '<dialog aria-labelledby="h">'}<div class="panel"></div>${inline ? '</div>' : '</dialog>'}`;
       this.box = this.root.lastElementChild;
       this.panel = this.box.firstElementChild;
       for (const [k, v] of Object.entries(vars)) this.box.style.setProperty(k, v);
+      if (this.look) {
+        const c = this.color = this.look.colors[design.color] || this.look.colors[0];
+        this.box.classList.add('dz', { chat: 'chat', screens: 'screens', ticket: 'ticket-d', wheel: 'wheel-d' }[design.design]);
+        const own = { '--bg': c.bg, '--ink': c.ink, '--soft-text': c.soft, '--line': c.line, '--text': this.look.text, '--title': this.look.title, '--round': this.look.round, '--btn': 'var(--go)', '--on-btn': 'var(--on-go)', '--tint': 'var(--line)', '--accent-text': 'inherit', ...this.look.vars(c) };
+        for (const [k, v] of Object.entries(own)) if (v) this.box.style.setProperty(k, v);
+        if (start) document.body.style.background = c.outer;
+      }
       this.usePageLang();
       this.reset();
       if (start && CFG.languages.length > 1) this.screen = 'lang';
@@ -401,20 +484,21 @@ if (typeof document !== 'undefined') (() => {
         this.form[f.name] = f.type === 'checkbox' ? f.checked : f.value;
         if (this.errors[f.name]) { delete this.errors[f.name]; f.removeAttribute('aria-invalid'); this.root.getElementById(`e-${f.name}`).textContent = ''; }
       });
-      this.panel.addEventListener('submit', (e) => { e.preventDefault(); this.send(); });
+      this.panel.addEventListener('submit', (e) => { e.preventDefault(); if (this.look) this.submitScreen(); else this.send(); });
+      this.panel.addEventListener('change', (e) => { if (e.target.matches('[data-lang]')) this.act('lang', e.target.value); });
       if (!inline) this.box.addEventListener('cancel', (e) => { // кнопка «назад» на телефоне — предыдущий экран, а не закрытие
-        const back = this.phone && this.step < 4 && this.prev(); if (back) { e.preventDefault(); this.go(back); }
+        const back = this.look ? this.before() : this.phone && this.step < 4 && this.prev(); if (back) { e.preventDefault(); this.go(back); }
       });
       if (!inline) this.box.addEventListener('close', () => { if (!this.box.open) document.documentElement.style.overflow = ''; }); // закрыли клавишей Esc
       if (!inline) this.box.addEventListener('click', (e) => { if (e.target === this.box) this.close(); }); // клик по тёмному фону
       if (inline) this.render();
       window.addEventListener('booking:lang', (e) => { if (e.detail !== this.lang) { this.lang = e.detail; if (this.panel.offsetWidth) this.render(); } });
       // Повернули телефон или изменили ширину окна — переключаемся между видами
-      new ResizeObserver(() => setTimeout(() => { if (this.panel.offsetWidth && this.isPhone() !== this.phone) this.render(); })).observe(this.panel);
+      new ResizeObserver(() => setTimeout(() => { if (!this.look && this.panel.offsetWidth && this.isPhone() !== this.phone) this.render(); })).observe(this.panel);
     }
 
     isPhone() { return this.inline ? this.panel.offsetWidth <= 600 : window.innerWidth <= 640; }
-    go(screen) { this.screen = screen; this.step = STEP[screen]; this.alert = ''; this.render(true); }
+    go(screen) { if (this.look) return this.goLook(screen); this.screen = screen; this.step = STEP[screen]; this.alert = ''; this.render(true); return undefined; }
 
     // Язык берём у страницы; выбранный в окне остаётся, пока его не сменят на самой странице
     usePageLang() {
@@ -428,9 +512,10 @@ if (typeof document !== 'undefined') (() => {
 
     reset(serviceId) {
       const item = core.service(serviceId);
-      Object.assign(this, { step: 1, id: item ? item.id : null, people: 1, date: null, time: null, busy: new Set(), loading: false, notice: '', alert: '', sending: false, form: {}, errors: {}, result: {}, photo: '', ask: 0 });
+      Object.assign(this, { step: 1, id: item ? item.id : null, people: 1, date: null, time: null, busy: new Set(), loading: false, notice: '', alert: '', sending: false, form: {}, errors: {}, result: {}, photo: '', ask: 0, peopleOk: false, allDays: false });
       this.screen = item || (!this.isPhone() && !this.start) ? 'items' : FIRST;
       this.cat = Math.max(0, CFG.services.findIndex((g) => g.items.includes(item)));
+      if (this.look) this.screen = item ? this.flow()[this.flow().indexOf('items') + 1] : this.flow().find((x) => x !== 'lang');
       this.month = core.now().date.slice(0, 7);
       // Если в этом месяце записаться уже нельзя, сразу открываем следующий
       while (!this.monthHasDays(this.month) && this.monthInRange(this.nextMonth(1))) this.month = this.nextMonth(1);
@@ -440,13 +525,18 @@ if (typeof document !== 'undefined') (() => {
       this.usePageLang(); this.reset(serviceId);
       if (groupId) this.cat = Math.max(0, CFG.services.findIndex((g) => g.id === groupId));
       if (screen) this.screen = screen;
+      if (this.look) {
+        this.askLang = screen === 'lang';
+        if (screen === 'about') this.screen = 'items';
+        this.enter();
+      }
       this.render(); if (!this.box.open) this.box.showModal(); this.root.getElementById('h').focus(); document.documentElement.style.overflow = 'hidden';
     }
     close() { this.box.close(); document.documentElement.style.overflow = ''; } // страница снова прокручивается
 
     // ----- Помощники -----
     t(key, vars = {}) {
-      const s = CFG.texts?.[this.lang]?.[key] ?? (TEXTS[this.lang] || TEXTS.ru)[key];
+      const s = CFG.texts?.[this.lang]?.[key] ?? (this.look && DESIGNS.TEXT[this.lang]?.[key]) ?? (TEXTS[this.lang] || TEXTS.ru)[key];
       return s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
     }
     money(n) { return `${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0')}\u00a0${core.text(CFG.currency, this.lang)}`; }
@@ -474,6 +564,7 @@ if (typeof document !== 'undefined') (() => {
     // ----- Нажатия -----
     act(name, value) {
       if (name === 'close') return this.inline ? (this.reset(), this.render(true)) : this.close();
+      if (this.look) return this.actLook(name, value);
       if (name === 'save') return this.savePicture();
       this.photo = '';
       if (name === 'lang') { this.setLang(value); if (this.screen === 'lang') return this.go(FIRST); }
@@ -488,6 +579,56 @@ if (typeof document !== 'undefined') (() => {
       this.render();
     }
 
+    // ----- Экраны новых дизайнов: порядок у каждого свой (steps в designs.js) -----
+    langAsk() { return LANG_ASK[this.lang] || LANG_ASK.en; }
+    langName(l) { return LANG_NAMES[l] || l.toUpperCase(); }
+    flow() {
+      const people = core.service(this.id)?.extraPerson;
+      return [this.askLang && 'lang', CFG.services.length > 1 && 'cats', 'items', people && 'people', ...this.look.steps, 'done'].filter(Boolean);
+    }
+    before() { const flow = this.flow().filter((s) => s !== 'lang'); return this.screen === 'done' ? '' : flow[flow.indexOf(this.screen) - 1] || ''; }
+    isAnswered(screen) {
+      const errors = this.check();
+      return { lang: true, cats: this.id, items: this.id, people: this.peopleOk, day: this.date, time: this.time, when: this.time, name: !errors.firstName && !errors.lastName, phone: !errors.phone && !errors.email && !errors.notes }[screen];
+    }
+    // Следующий экран, где ещё нет ответа: после исправления не заставляем проходить всё заново
+    advance() { const flow = this.flow(); this.goLook(flow.slice(flow.indexOf(this.screen) + 1).find((s) => !this.isAnswered(s))); }
+    goLook(screen) { this.screen = screen; this.alert = ''; this.allDays = false; this.enter(); this.render(true); }
+    enter() {
+      if (this.screen === 'when' && !this.date) {
+        const first = core.dayNumber(core.now().date);
+        for (let n = 0; n <= CFG.maxDaysAhead && !this.date; n++) { const date = new Date((first + n) * 86400000).toISOString().slice(0, 10); if (core.slots(date).length) this.date = date; }
+        if (this.date) this.loadBusy();
+      }
+      this.look.enter?.(this);
+    }
+    actLook(name, value) {
+      if (name === 'save') return this.savePicture();
+      this.photo = '';
+      if (name === 'go') return this.goLook(value);
+      if (name === 'next') { if (this.screen === 'people') this.peopleOk = true; return this.screen === 'cats' ? this.goLook('items') : this.advance(); }
+      if (name === 'lang') { this.setLang(value); if (this.screen === 'lang') return this.advance(); }
+      if (name === 'cat') { this.cat = Number(value); return this.goLook('items'); }
+      if (name === 'service') { if (this.id !== value) { this.people = 1; this.peopleOk = false; } this.id = value; return this.advance(); }
+      if (name === 'people') this.people = Math.min(10, Math.max(1, this.people + Number(value)));
+      if (name === 'days') this.allDays = !this.allDays;
+      if (name === 'month') this.month = this.nextMonth(Number(value));
+      if (name === 'date') {
+        this.date = value; this.time = null; this.notice = ''; this.allDays = false; this.loadBusy();
+        if (this.screen === 'day') return this.goLook('time');
+      }
+      if (name === 'time') { this.time = value; this.notice = ''; if (this.screen === 'time') return this.advance(); }
+      return this.render();
+    }
+    submitScreen() {
+      const own = { name: ['firstName', 'lastName'], phone: ['phone', 'email', 'notes'] }[this.screen];
+      if (!own) return this.send();
+      const errors = this.check(); this.errors = Object.fromEntries(own.filter((k) => errors[k]).map((k) => [k, errors[k]]));
+      const first = own.find((k) => errors[k]);
+      if (!first) return this.advance();
+      this.render(); this.root.querySelector(`[name=${first}]`).focus(); return undefined;
+    }
+
     prev() {
       return { about: FIRST === 'cats' ? 'cats' : '', items: 'about', people: 'items', days: this.id && this.afterItem() === 'people' ? 'people' : 'items', times: 'days', form: 'times' }[this.screen] || '';
     }
@@ -495,8 +636,8 @@ if (typeof document !== 'undefined') (() => {
 
     // Спрашиваем у сервера, какие часы этого дня уже заняты
     async loadBusy() {
-      this.busy = new Set();
-      if (CFG.apiUrl === 'demo') return;
+      this.busy = new Set(DEMO ? demoList().filter((b) => b.date === this.date && ['confirmed', 'came'].includes(b.status)).map((b) => b.time) : []);
+      if (DEMO) return;
       const ask = ++this.ask; this.loading = true;
       try {
         const data = await (await fetch(`${CFG.apiUrl}/api/busy?date=${this.date}`)).json();
@@ -504,7 +645,9 @@ if (typeof document !== 'undefined') (() => {
         this.busy = new Set(data.times || []);
         if (this.busy.has(this.time)) this.time = null;
       } catch { /* нет связи — показываем все часы, сервер всё равно проверит при отправке */ }
-      if (ask === this.ask) { this.loading = false; if (this.step === 2) this.render(); }
+      if (ask !== this.ask) return;
+      this.loading = false;
+      if (this.look?.onBusy) this.look.onBusy(this); else if (this.look ? ['day', 'time', 'when'].includes(this.screen) : this.step === 2) this.render();
     }
 
     check() {
@@ -523,8 +666,11 @@ if (typeof document !== 'undefined') (() => {
       if (this.sending) return;
       this.errors = this.check();
       const first = ['firstName', 'lastName', 'phone', 'email', 'notes', 'consent'].find((k) => this.errors[k]);
-      if (first) { this.render(); this.root.querySelector(`[name=${first}]`).focus(); return; }
-      if (CFG.apiUrl === 'demo') { this.step = 4; return this.render(true); }
+      if (first) {
+        if (this.look && !this.flow().includes('form')) this.screen = { firstName: 'name', lastName: 'name', consent: 'check' }[first] || 'phone';
+        this.render(); this.root.querySelector(`[name=${first}]`).focus(); return;
+      }
+      if (DEMO) { if (!PREVIEW) this.saveDemo(); return this.finished(); }
       this.sending = true; this.alert = ''; this.render();
       let status = 0;
       try {
@@ -537,17 +683,37 @@ if (typeof document !== 'undefined') (() => {
         status = response.status;
       } catch { /* нет связи */ }
       this.sending = false;
-      if (status === 201) { this.step = 4; return this.render(true); }
+      if (status === 201) return this.finished();
       if (status === 409) { // время успели занять — возвращаем к выбору времени
-        this.time = null; this.step = 2; this.screen = 'times'; this.notice = this.t('busy'); this.loadBusy(); return this.render(true);
+        this.time = null; this.step = 2; this.screen = !this.look ? 'times' : this.flow().includes('when') ? 'when' : 'time'; this.notice = this.t('busy'); this.loadBusy(); return this.render(true);
       }
       this.alert = this.t(status === 503 ? 'off' : 'error', { phone: core.text(CFG.clinic.phone, this.lang) });
       this.render();
       this.root.querySelector('.alert').scrollIntoView({ block: 'nearest' });
     }
+    finished() { this.step = 4; if (this.look) this.screen = 'done'; this.render(true); }
+    saveDemo() {
+      const { firstName, lastName = '', phone, notes = '' } = this.form;
+      const price = core.price(core.service(this.id), this.people);
+      const item = { id: `demo-${Date.now()}`, code: this.doneInfo().code || '', firstName, lastName, phone, notes, serviceId: this.id, people: this.people, date: this.date, time: this.time, lang: this.lang, status: 'new', price: price ? price.amount : null };
+      try { localStorage.setItem('zapisDemo', JSON.stringify([...demoList(), item].slice(-50))); } catch { /* браузер запретил запоминать */ }
+    }
 
     // ----- Отрисовка -----
+    renderLook(newStep) {
+      const active = this.root.activeElement; const key = active?.dataset.do || active?.name;
+      const top = this.root.querySelector('.scroll')?.scrollTop || 0;
+      this.isNew = newStep; this.panel.lang = this.lang;
+      if (this.look.page) this.panel.style.backgroundColor = this.look.page(this.color, this.screen);
+      this.panel.innerHTML = this.look.view(this);
+      const box = this.root.querySelector('.scroll'); if (!newStep) box.scrollTop = top;
+      if (newStep) this.root.getElementById('h')?.focus({ preventScroll: true });
+      this.look.after?.(this);
+      if (!newStep && key) [...this.panel.querySelectorAll('[data-do],[name]')].find((el) => (el.dataset.do || el.name) === key)?.focus({ preventScroll: true });
+    }
+
     render(newStep = false) {
+      if (this.look) return this.renderLook(newStep);
       const active = this.root.activeElement; const key = active?.dataset.do || active?.name;
       const top = this.root.querySelector('.body')?.scrollTop || 0; const left = this.root.querySelector('.cats')?.scrollLeft || 0;
       const service = core.service(this.id);
@@ -570,12 +736,13 @@ if (typeof document !== 'undefined') (() => {
         body.scrollTop = 0;
         this.root.getElementById('h').focus({ preventScroll: true });
         if (this.inline && this.panel.getBoundingClientRect().top < 0) this.panel.scrollIntoView({ block: 'start' });
-        return;
+        return undefined;
       }
       // Возвращаем прокрутку и фокус туда, где они были до обновления
       body.scrollTop = top;
       const cats = this.root.querySelector('.cats'); if (cats) cats.scrollLeft = left;
       if (key) [...this.panel.querySelectorAll('[data-do],[name]')].find((el) => (el.dataset.do || el.name) === key)?.focus({ preventScroll: true });
+      return undefined;
     }
 
     actions(label, ready, submit = false) {
@@ -660,29 +827,36 @@ if (typeof document !== 'undefined') (() => {
       return `${this.noticeBox()}<div class="when">${this.calendar()}<div aria-live="polite">${this.timeList()}</div></div>${this.actions('next', this.time)}`;
     }
 
-    viewForm(service) {
-      const field = (name, type, auto, rule, wide = false) => {
-        if (!rule) return '';
-        const bad = this.errors[name] ? 'aria-invalid="true"' : '';
-        const common = `name="${name}" placeholder="${esc(this.t(`${name}Ph`))}" aria-describedby="e-${name}" ${rule === true ? 'aria-required="true"' : ''} ${bad}`;
-        const value = esc(this.form[name] || '');
-        const input = type === 'textarea' ? `<textarea ${common} maxlength="1000">${value}</textarea><small>${esc(this.t('notesHelp'))}</small>` : `<input ${common} type="${type}" autocomplete="${auto}" maxlength="${type === 'email' ? 254 : 80}" value="${value}">`;
-        return `<label class="field ${wide ? 'wide' : ''}">${esc(this.t(name))}${rule === true ? '' : ` <small>(${esc(this.t('optional'))})</small>`}${input}<span class="err" id="e-${name}">${bad ? esc(this.t(this.errors[name])) : ''}</span></label>`;
-      };
-      const F = CFG.fields; const url = CFG.clinic.privacyUrl;
-      return `<div class="summary"><p class="cap">${esc(this.t('yourVisit'))}</p><strong>${esc(core.text(service.name, this.lang))}</strong><p>${esc(this.t('at', { date: this.day(this.date), time: this.time }))} · <em>${esc(this.total(service))}</em></p></div>
-        <form novalidate><div class="fields">${field('firstName', 'text', 'given-name', true, !F.lastName)}${field('lastName', 'text', 'family-name', F.lastName)}
-        ${field('phone', 'tel', 'tel', true, !F.email)}${field('email', 'email', 'email', F.email)}${field('notes', 'textarea', '', F.notes, true)}
-        <div class="wide"><label class="consent"><input type="checkbox" name="consent" aria-describedby="e-consent" ${this.form.consent ? 'checked' : ''} ${this.errors.consent ? 'aria-invalid="true"' : ''}><span>${esc(this.t('consent'))}${url ? ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(this.t('privacy'))}</a>` : ''}</span></label>
+    field(name, type, auto, rule, wide = false) {
+      if (!rule) return '';
+      const bad = this.errors[name] ? 'aria-invalid="true"' : '';
+      const common = `name="${name}" placeholder="${esc(this.t(`${name}Ph`))}" aria-describedby="e-${name}" ${rule === true ? 'aria-required="true"' : ''} ${bad}`;
+      const value = esc(this.form[name] || '');
+      const input = type === 'textarea' ? `<textarea ${common} maxlength="1000">${value}</textarea><small>${esc(this.t('notesHelp'))}</small>` : `<input ${common} type="${type}" autocomplete="${auto}" maxlength="${type === 'email' ? 254 : 80}" value="${value}">`;
+      return `<label class="field ${wide ? 'wide' : ''}">${esc(this.t(name))}${rule === true ? '' : ` <small>(${esc(this.t('optional'))})</small>`}${input}<span class="err" id="e-${name}">${bad ? esc(this.t(this.errors[name])) : ''}</span></label>`;
+    }
+    consentBox() {
+      const url = CFG.clinic.privacyUrl;
+      return `<div class="wide"><label class="consent"><input type="checkbox" name="consent" aria-describedby="e-consent" ${this.form.consent ? 'checked' : ''} ${this.errors.consent ? 'aria-invalid="true"' : ''}><span>${esc(this.t('consent'))}${url ? ` <a href="${esc(url)}" target="_blank" rel="noopener">${esc(this.t('privacy'))}</a>` : ''}</span></label>
         <span class="err" id="e-consent">${this.errors.consent ? esc(this.t('needConsent')) : ''}</span></div>
-        <label class="trap" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label></div><p class="alert" role="alert">${esc(this.alert)}</p>
+        <label class="trap" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label>`;
+    }
+    allFields() {
+      const F = CFG.fields;
+      return `${this.field('firstName', 'text', 'given-name', true, !F.lastName)}${this.field('lastName', 'text', 'family-name', F.lastName)}
+        ${this.field('phone', 'tel', 'tel', true, !F.email)}${this.field('email', 'email', 'email', F.email)}${this.field('notes', 'textarea', '', F.notes, true)}${this.consentBox()}`;
+    }
+
+    viewForm(service) {
+      return `<div class="summary"><p class="cap">${esc(this.t('yourVisit'))}</p><strong>${esc(core.text(service.name, this.lang))}</strong><p>${esc(this.t('at', { date: this.day(this.date), time: this.time }))} · <em>${esc(this.total(service))}</em></p></div>
+        <form novalidate><div class="fields">${this.allFields()}</div><p class="alert" role="alert">${esc(this.alert)}</p>
         ${this.actions(this.sending ? 'sending' : 'submit', !this.sending, true)}</form>`;
     }
 
     // ----- Последний экран: визитка записи, Telegram и сохранение картинкой -----
     // Ссылка на бота, код заявки и QR; в демо — ненастоящие
     doneInfo() {
-      if (CFG.apiUrl === 'demo') return CFG.telegramBot ? { telegramLink: 'https://t.me/telegram', code: `${CFG.codePrefix}-4K7P2Q`, qr: `${BASE}demo-qr.svg` } : {};
+      if (DEMO) return CFG.telegramBot ? { telegramLink: 'https://t.me/telegram', code: `${CFG.codePrefix}-4K7P2Q`, qr: `${BASE}demo-qr.svg` } : {};
       const { telegramLink, code, qrSvg } = this.result;
       return String(telegramLink || '').startsWith('https://t.me/') ? { telegramLink, code, qr: qrSvg ? `data:image/svg+xml,${encodeURIComponent(qrSvg)}` : '' } : {};
     }
@@ -705,11 +879,19 @@ if (typeof document !== 'undefined') (() => {
       };
     }
 
+    mapLink(address) {
+      const place = CFG.clinic.location;
+      return `${esc(address)} <a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place ? `${place.lat},${place.lng}` : address)}" target="_blank" rel="noopener">${esc(this.t('map'))}</a>`;
+    }
+    photoBox() {
+      return this.photo ? `<div class="photo" role="dialog" aria-label="${esc(this.t('save'))}"><img src="${this.photo}" alt="${esc(this.t('save'))}"><p>${esc(this.t('photoHint'))}</p><button type="button" class="btn plain" data-do="photo">${esc(this.t('ok'))}</button></div>` : '';
+    }
+
     ticket() {
-      const d = this.ticketData(); const place = CFG.clinic.location;
+      const d = this.ticketData();
       const value = {
         price: (v) => `<b>${esc(v)}</b>`,
-        address: (v) => `${esc(v)}<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place ? `${place.lat},${place.lng}` : v)}" target="_blank" rel="noopener">${esc(this.t('map'))}</a>`,
+        address: (v) => this.mapLink(v),
         phone: (v) => `<a href="tel:${esc(v.replace(/[^+\d]/g, ''))}">${esc(v)}</a>`,
         code: (v) => `<b class="code">${esc(v)}</b>`
       };
@@ -720,7 +902,7 @@ if (typeof document !== 'undefined') (() => {
     }
 
     viewDone() {
-      const demo = CFG.apiUrl === 'demo'; const info = this.doneInfo(); const link = info.telegramLink;
+      const demo = DEMO; const info = this.doneInfo(); const link = info.telegramLink;
       const plane = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.2 4.4 2.9 10.7c-1.1.4-1.1 1.1-.2 1.3l4.1 1.3 1.6 4.8c.2.5.1.7.6.7.4 0 .6-.2.8-.4l2-2 4.2 3.1c.8.4 1.3.2 1.5-.7l2.8-13.1c.3-1.1-.4-1.7-1.1-1.3ZM17.1 7.4l-7.8 7.1-.3 3.3-1.6-4.8 9.2-5.8c.4-.3.8-.1.5.2Z"/></svg>';
       const open = (label, cls) => `<a class="btn blue ${cls}" href="${esc(link)}" target="_blank" rel="noopener">${plane}${esc(this.t(label))}</a>`;
       const hint = link ? esc(this.t('tgHint', { bot: `@${CFG.telegramBot}` })) : '';
@@ -728,20 +910,21 @@ if (typeof document !== 'undefined') (() => {
       // На компьютере Telegram с QR-кодом стоит рядом с визиткой, на телефоне — закреплён внизу экрана
       const side = link ? `<div class="tg"><h3>${esc(this.t('tgTitle'))}</h3><p>${esc(this.t('tgText'))}</p>${open('tgOpen', '')}
         ${info.qr ? `<div class="qr"><img src="${esc(info.qr)}" alt="${esc(this.t('tgQr'))}">${esc(this.t('tgScan'))}</div>` : ''}<p>${hint}</p></div>` : '';
-      const photo = this.photo ? `<div class="photo" role="dialog" aria-label="${esc(this.t('save'))}"><img src="${this.photo}" alt="${esc(this.t('save'))}"><p>${esc(this.t('photoHint'))}</p><button type="button" class="btn plain" data-do="photo">${esc(this.t('ok'))}</button></div>` : '';
       return `<div class="done"><div class="done-top"><i>${CHECK}</i><h2 id="h" tabindex="-1">${esc(this.t('done'))}</h2></div>
         ${note ? `<p>${esc(this.t(note))}</p>` : ''}<div class="finish ${link ? '' : 'alone'}">${this.ticket()}${side}</div>
         ${hint ? `<p class="phone-only small">${hint}</p>` : ''}${link ? `<button type="button" class="link phone-only" data-do="close">${esc(this.t('ok'))}</button>` : ''}</div>
         <div class="actions bar">${link ? `<p class="phone-only">${esc(this.t('tgNote'))}</p>${open('tgShort', 'phone-only')}` : ''}
         <button type="button" class="btn plain" data-do="save">${icon('M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14')}<span class="${link ? 'wide-only' : ''}">${esc(this.t('save'))}</span>${link ? `<span class="phone-only">${esc(this.t('saveShort'))}</span>` : ''}</button>
-        <button type="button" class="btn ${link ? 'wide-only' : ''}" data-do="close">${esc(this.t('ok'))}</button></div>${photo}`;
+        <button type="button" class="btn ${link ? 'wide-only' : ''}" data-do="close">${esc(this.t('ok'))}</button></div>${this.photoBox()}`;
     }
 
     // Рисует визитку на картинке теми же цветами и шрифтами, что на экране
     drawPicture() {
-      const d = this.ticketData(); const $ = (q) => getComputedStyle(this.root.querySelector(q));
-      const text = $('.ticket').fontFamily; const title = $('.when-big').fontFamily;
-      const dark = $('.brand').backgroundColor; const onDark = $('.brand').color; const ink = $('.ticket').color; const soft = $('dt').color; const line = $('.ticket').borderTopColor; const page = $('.panel').backgroundColor;
+      const d = this.ticketData();
+      const $ = (q) => getComputedStyle(this.root.querySelector(q)); const c = this.color; const look = this.look;
+      const [text, title, dark, onDark, ink, soft, line, page] = look
+        ? [look.text, look.title, c.p || (c.bg && c.bg !== '#ffffff' ? c.bg : '#14181f'), '#ffffff', c.p ? c.ink : '#14181f', c.p ? c.soft : '#555c64', c.p ? c.line : '#cfd4d8', c.p ? c.bg : c.set ? c.set[4] : '#e9ebed']
+        : [$('.ticket').fontFamily, $('.when-big').fontFamily, $('.brand').backgroundColor, $('.brand').color, $('.ticket').color, $('dt').color, $('.ticket').borderTopColor, $('.panel').backgroundColor];
       const W = 460; const M = 20; const L = M + 24; const R = W - M - 24; const LABEL = 112;
       const canvas = document.createElement('canvas'); const g = canvas.getContext('2d');
       const font = (size, weight = 400, family = text) => { g.font = `${weight} ${size}px ${family}`; };
@@ -800,10 +983,28 @@ if (typeof document !== 'undefined') (() => {
   }
 
   // ----- Подключение к странице -----
+  // Услуги, цены и расписание из панели владельца. Скрытые услуги пациент не видит
+  function useCatalog(saved) {
+    core.apply(saved);
+    CFG.services = CFG.services.map((g) => ({ ...g, items: g.items.filter((s) => !s.off) })).filter((g) => g.items.some((s) => !s.priceOnly));
+    FIRST = CFG.services.length > 1 ? 'cats' : 'about';
+  }
+  // Дизайн и настройки клиники. Нет ответа за 2,5 секунды — берём то, что в config.js
+  async function loadDesign() {
+    const own = { design: CFG.design, color: CFG.designColor || 0 };
+    try {
+      if (CFG.apiUrl === 'demo') { useCatalog(JSON.parse(localStorage.getItem('zapisSetup'))); return PREVIEW || JSON.parse(localStorage.getItem('zapisLook')) || own; }
+      const saved = await (await fetch(`${CFG.apiUrl}/api/setup`, { signal: AbortSignal.timeout(2500) })).json();
+      useCatalog(saved.catalog);
+      return PREVIEW || (saved.design ? saved : own);
+    } catch { return PREVIEW || own; }
+  }
+  const design = document.documentElement.hasAttribute('data-booking-off') ? Promise.resolve({}) : loadDesign(); // в панелях форма не нужна
   let modal = null;
   // open('implant') — с выбранной услугой; open('', 'about', 'kids') — описание направления; open('', 'cats') — список направлений
-  function open(serviceId, screen, groupId) {
-    if (!modal) modal = new Booking(document.body.appendChild(document.createElement('div')), false);
+  async function open(serviceId, screen, groupId) {
+    const look = await design;
+    if (!modal) modal = new Booking(document.body.appendChild(document.createElement('div')), false, false, look);
     modal.open(serviceId, screen, groupId);
   }
   globalThis.Booking = { open };
@@ -815,14 +1016,14 @@ if (typeof document !== 'undefined') (() => {
   });
   // Первый вход на сайт: спрашиваем язык, потом показываем направления. Второй раз не спрашиваем
   function welcome() {
-    if (!CFG.welcome || document.querySelector('[data-booking-inline="start"]')) return; // такая форма сама начинается с языка
+    if (!CFG.welcome || document.documentElement.hasAttribute('data-booking-off') || document.querySelector('[data-booking-inline="start"]')) return; // такая форма сама начинается с языка
     try {
       if (localStorage.getItem('bookingWelcome') || localStorage.getItem('lang')) return;
       localStorage.setItem('bookingWelcome', '1');
     } catch { return; } // браузер запретил запоминать — не спрашиваем каждый раз заново
     open('', CFG.languages.length > 1 ? 'lang' : FIRST);
   }
-  const start = () => document.querySelectorAll('[data-booking-inline]').forEach((el) => new Booking(el, true, el.dataset.bookingInline === 'start'));
+  const start = async () => { const look = await design; document.querySelectorAll('[data-booking-inline]').forEach((el) => new Booking(el, true, el.dataset.bookingInline === 'start', look)); };
   window.addEventListener('load', () => setTimeout(welcome, 500));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
