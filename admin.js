@@ -48,7 +48,7 @@
 
   // ---------- Состояние ----------
   const s = { tab: 'list', view: 'day', day: today(), find: '', edit: '', open: '', period: 30, bookings: [], ready: false };
-  const settings = globalThis.AdminSettings({ save: (catalog) => api.setCatalog(catalog), render: () => render() }); // раздел «Настройки»
+  const settings = globalThis.AdminSettings({ save: (catalog) => api.setCatalog(catalog), render: () => render(), look: DEMO ? { get: () => load('zapisLook', null), set: (look) => store('zapisLook', look) } : null }); // раздел «Настройки»
   const byTime = (a, b) => (a.date + a.time < b.date + b.time ? -1 : 1);
   const fresh = () => s.bookings.filter((b) => b.status === 'new' && !started(b)).sort(byTime);
   const unmarked = () => s.bookings.filter((b) => ['new', 'confirmed'].includes(b.status) && started(b)).sort(byTime).reverse();
@@ -99,9 +99,27 @@
       const future = s.day > clock.date || (isToday && m > clock.minutes);
       return out + here.map((b) => slot(t, visit(b))).join('') + (free > 0 && future ? slot(t, `Свободно${CFG.patientsPerSlot > 1 ? `, мест: ${free}` : ''}`, 'free') : '');
     }).join('');
+    if (PANEL_VIEW() === 'setka') return weekGrid(Array.from({ length: 7 }, (_, i) => iso(first + i)), active, clock);
     return `<section class="weekbox"><div class="month"><b>${MONTH[Number(s.day.slice(5, 7)) - 1]} ${s.day.slice(0, 4)}</b>${isToday ? '' : `<button type="button" class="link" data-act="day" data-day="${clock.date}">Сегодня</button>`}<button type="button" class="arrow" data-act="shift" data-by="-7" aria-label="Прошлая неделя">${icon(I.left)}</button><button type="button" class="arrow" data-act="shift" data-by="7" aria-label="Следующая неделя">${icon(I.right)}</button></div><div class="week">${week}</div></section>
       ${times.length ? `<section class="next">${top}<div class="map" aria-hidden="true">${map}</div><small>Занято ${live.length} из ${places}${marks ? `, ${marks}` : ''}</small></section><div class="hours">${rows}</div>` : '<p class="empty">Выходной. Записаться на этот день нельзя.</p>'}
       ${gone.length ? `<details class="gone"><summary>Отменённые: ${gone.length}</summary><div class="hours">${gone.map((b) => slot(b.time, visit(b))).join('')}</div></details>` : ''}`;
+  }
+  // Вид «Сетка недели»: дни сверху, часы слева, в клетках маленькие записи. Нажали на запись — под сеткой её карточка
+  const PANEL_VIEW = () => load('zapisPanelView', 'kabinet');
+  function weekGrid(days, active, clock) {
+    const past = (d, t) => d < clock.date || (d === clock.date && core.minutes(t) <= clock.minutes);
+    const chip = (b) => `<button type="button" class="chip ${b.status}" data-act="more" data-id="${esc(b.id)}" aria-pressed="${s.open === b.id}" aria-label="${weekday(b.date)}, ${b.time}, ${esc(b.firstName)} ${esc(b.lastName || '')}, ${esc(serviceName(b.serviceId))}, ${STATE[b.status][0]}"><b>${esc(b.lastName || b.firstName)}${b.lastName ? ` ${esc((b.firstName || '')[0] || '')}.` : ''}</b><i>${esc((b.firstName || '?')[0] + ((b.lastName || '')[0] || ''))}</i><span>${esc(serviceName(b.serviceId))}</span></button>`;
+    const shown = days.flatMap(active); const hours = [...new Set([...days.flatMap((d) => core.hours(d)), ...shown.map((b) => b.time)])].sort();
+    const places = days.reduce((n, d) => n + core.hours(d).length * CFG.patientsPerSlot, 0);
+    const left = days.reduce((n, d) => n + core.hours(d).filter((t) => !past(d, t)).reduce((k, t) => k + Math.max(0, CFG.patientsPerSlot - active(d).filter((b) => b.time === t).length), 0), 0);
+    const cell = (d, t) => { const here = active(d).filter((b) => b.time === t); return `<div class="cel ${here.length ? 'busy' : core.hours(d).includes(t) ? 'free' : 'closed'} ${past(d, t) ? 'old' : ''} ${d === s.day ? 'on' : ''}">${here.map(chip).join('')}</div>`; };
+    const head = days.map((d) => `<button type="button" class="dayh ${d === clock.date ? 'today' : ''} ${core.hours(d).length ? '' : 'shut'}" data-act="day" data-day="${d}" aria-pressed="${d === s.day}" aria-label="${weekday(d)}, ${human(d)}, ${plural(active(d).length, 'запись', 'записи', 'записей')}"><span>${weekday(d)}</span><b>${Number(d.slice(8))}</b></button>`).join('');
+    const picked = s.bookings.find((b) => b.id === s.open && days.includes(b.date)); const gone = s.bookings.filter((b) => days.includes(b.date) && b.status === 'cancelled').sort(byTime);
+    return `<section class="v-week"><div class="month"><b>${MONTH[Number(s.day.slice(5, 7)) - 1]} ${s.day.slice(0, 4)}</b>${s.day === clock.date ? '' : `<button type="button" class="link" data-act="day" data-day="${clock.date}">Сегодня</button>`}<button type="button" class="arrow" data-act="shift" data-by="-7" aria-label="Прошлая неделя">${icon(I.left)}</button><button type="button" class="arrow" data-act="shift" data-by="7" aria-label="Следующая неделя">${icon(I.right)}</button></div>
+      <div class="gridw"><span></span>${head}${hours.map((t) => `<time>${t}</time>${days.map((d) => cell(d, t)).join('')}`).join('')}</div>
+      ${picked && picked.status !== 'cancelled' ? `<div class="detail"><p>${weekday(picked.date)}, ${human(picked.date)}, ${picked.time}</p>${visit(picked)}</div>` : ''}
+      <div class="foot"><p class="total"><b>Занято ${shown.length}</b> из ${places}${left ? `<span>ещё свободно ${left}</span>` : ''}</p><p class="legend"><span class="new">Ждёт ответа</span><span class="confirmed">Записан</span><span class="came">Пришёл</span><span class="missed">Не пришёл</span></p></div></section>
+      ${gone.length ? `<details class="gone"><summary>Отменённые за неделю: ${gone.length}</summary>${byDates(gone)}</details>` : ''}`;
   }
   const MONTH = 'Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь'.split(' ');
   const dayAhead = (d) => { const n = num(d) - num(today()); return n === 1 ? 'Завтра' : `Через ${plural(n, 'день', 'дня', 'дней')}`; };

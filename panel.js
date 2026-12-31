@@ -69,7 +69,7 @@ globalThis.PanelUI = (() => {
       if (x < low) x = low - Math.sqrt(low - x) * 2; if (x > high) x = high + Math.sqrt(x - high) * 2; // за краем сопротивляется, как резинка
       aim(x, w, 1); under(tab);
     };
-    nav.addEventListener('pointerdown', (e) => { if (e.button > 0 || !e.target.closest('button')) return; clearTimeout(timer); drag = { id: e.pointerId, from: e.clientX, moved: false }; pill.classList.add('held'); follow(e.clientX); });
+    nav.addEventListener('pointerdown', (e) => { if (e.button > 0 || !e.target.closest('button') || getComputedStyle(nav).flexDirection === 'column') return; /* меню сбоку: каплю не тащим */ clearTimeout(timer); drag = { id: e.pointerId, from: e.clientX, moved: false }; pill.classList.add('held'); follow(e.clientX); });
     nav.addEventListener('pointermove', (e) => {
       if (e.pointerId !== drag?.id) return;
       if (!drag.moved && Math.abs(e.clientX - drag.from) > 6) { drag.moved = true; try { nav.setPointerCapture(e.pointerId); } catch { /* не поддерживается: всё равно работает */ } }

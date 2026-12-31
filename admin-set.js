@@ -1,8 +1,8 @@
 // ===== НАСТРОЙКИ КЛИНИКИ: раздел панели владельца =====
-// Услуги и цены, расписание, контакты и скидка. Дизайн формы здесь не меняется: он в панели agency.html.
-globalThis.AdminSettings = ({ save, render }) => {
+// Услуги и цены, расписание, контакты и скидка. «Дизайн» — вид и цвет формы: пока только в демо, на сервере сохранять его некуда.
+globalThis.AdminSettings = ({ save, render, look }) => {
   const CFG = globalThis.BOOKING_CONFIG; const core = globalThis.BookingCore;
-  const { esc, icon, I, money, plural, human, toast, today } = globalThis.PanelUI;
+  const { esc, icon, I, money, plural, human, toast, today, load, store: remember } = globalThis.PanelUI;
   const UNITS = { '': 'за услугу', tooth: 'за зуб', canal: 'за канал', cavity: 'за полость' };
   const LANG = { ru: 'по-русски', uz: 'по-узбекски', en: 'по-английски' };
   const WEEK = [[1, 'Понедельник'], [2, 'Вторник'], [3, 'Среда'], [4, 'Четверг'], [5, 'Пятница'], [6, 'Суббота'], [0, 'Воскресенье']];
@@ -42,6 +42,28 @@ globalThis.AdminSettings = ({ save, render }) => {
   }
   const clinic = () => `<form data-form="clinic" class="card"><h2>Контакты и скидка</h2>${input('phone', 'Телефон', CFG.clinic.phone, 'type="tel" required')}${three('address', 'Адрес', CFG.clinic.address, 200)}${three('hours', 'Часы работы текстом, для бота,', CFG.clinic.hours, 200).replace(/ required/g, '')}${input('discount', 'Скидка за онлайн-запись, %', CFG.discount, 'inputmode="numeric" required')}<p class="soft small">0 — без скидки.</p><div class="row"><button class="btn go">Сохранить</button></div></form>`;
 
+  // Дизайн: выбор сразу виден в просмотре, пациенты увидят его после «Сохранить»
+  const D = globalThis.BookingDesigns; const own = () => ({ design: CFG.design, color: CFG.designColor || 0 });
+  const saved = () => { const x = look.get(); return x && (D.list[x.design] || x.design === 'classic') ? { design: x.design, color: Number(x.color) || 0 } : own(); };
+  const KINDS = D ? { ...D.list, classic: { name: 'Классический', about: 'Спокойные карточки с услугами и календарём. Подходит к любому сайту.', colors: D.classic.map((c, i) => (i ? c : { ...c, button: CFG.theme.button })) } } : {};
+  const swatch = (c) => (c.set ? c.set.slice(1) : [c.p || c.button || c.bg]).map((x) => `<u style="background:${esc(x)}"></u>`).join('');
+  function design() {
+    const was = saved(); const c = s.look || was; const changed = c.design !== was.design || c.color !== was.color;
+    return `<div class="pick"><div class="looks">${Object.entries(KINDS).map(([k, x]) => { const on = k === c.design; return `<div class="look ${on ? 'on' : ''}"><button type="button" data-act="look" data-design="${k}" data-color="${k === was.design ? was.color : 0}" aria-pressed="${on}"><h3>${x.name}${k === was.design ? '<span>Сейчас в форме</span>' : ''}</h3><p>${x.about}</p></button>${on ? `<div class="colors" role="group" aria-label="Цвет">${x.colors.map((v, i) => `<button type="button" data-act="look" data-design="${k}" data-color="${i}" aria-pressed="${i === c.color}"><i>${swatch(v)}</i>${v.name}</button>`).join('')}</div>` : ''}</div>`; }).join('')}
+      ${changed ? '<div class="save"><button type="button" class="btn go" data-act="look-save">Сохранить дизайн</button></div>' : ''}</div>
+      <div class="phone"><iframe src="index.html?preview&design=${c.design}&color=${c.color}" title="Просмотр формы"></iframe></div></div>`;
+  }
+
+  // Вид самой админки: запоминается на этом устройстве, поэтому у каждого сотрудника может быть свой
+  const keep = { view: () => load('zapisPanelView', 'kabinet'), set: (v) => remember('zapisPanelView', v) };
+  const VIEWS = {
+    kabinet: ['Кабинет', 'Меню слева, записи списком, календарь справа.', '<rect width="120" height="76" fill="#f6f3f5"/><path d="M0 0h26v76H0z" fill="#2a1330"/><rect x="4" y="12" width="18" height="7" rx="2" fill="#ffc46b"/><rect x="32" y="12" width="52" height="56" rx="4" fill="#fff"/><path d="M36 26h44M36 40h44M36 54h44" stroke="#d9c6dc" stroke-width="3"/><rect x="89" y="12" width="26" height="22" rx="4" fill="#fff"/><rect x="89" y="38" width="26" height="18" rx="4" fill="#4a2050"/>'],
+    plitki: ['Плитки', 'Крупные яркие блоки, записи карточками.', '<rect width="120" height="76" fill="#e9ebe3"/><g fill="#fff"><rect x="6" y="8" width="16" height="16" rx="4"/><rect x="25" y="8" width="16" height="16" rx="4"/><rect x="63" y="8" width="16" height="16" rx="4"/><rect x="82" y="8" width="16" height="16" rx="4"/><rect x="6" y="50" width="52" height="20" rx="6"/><rect x="62" y="50" width="52" height="20" rx="6"/></g><rect x="44" y="8" width="16" height="16" rx="4" fill="#14170f"/><rect x="6" y="28" width="108" height="18" rx="6" fill="#d6f26b"/>'],
+    setka: ['Сетка недели', 'Вся неделя по часам: сразу видно, где занято и где свободно.', '<rect width="120" height="76" fill="#f6f3f5"/><path d="M0 0h26v76H0z" fill="#2a1330"/><rect x="4" y="12" width="18" height="7" rx="2" fill="#ffc46b"/><rect x="31" y="8" width="84" height="62" rx="4" fill="#fff"/><path d="M31 22h84M31 34h84M31 46h84M31 58h84M52 8v62M73 8v62M94 8v62" stroke="#e4d8e6"/><path d="M54 24h17v8H54zM96 36h17v8H96z" fill="#b9dcc6"/><path d="M75 24h17v8H75zM33 48h17v8H33z" fill="#c9a9d0"/><path d="M54 60h17v8H54z" fill="#ffd796"/>']
+  };
+  const panelView = () => { const v = keep.view(); return VIEWS[v] ? v : 'kabinet'; };
+  const panel = () => `<p class="soft">Меняется сразу и запоминается на этом устройстве. Пациенты это не видят.</p><div class="views" role="group" aria-label="Вид админки">${Object.entries(VIEWS).map(([k, [name, about, art]]) => `<button type="button" class="look ${k === panelView() ? 'on' : ''}" data-act="panel-view" data-v="${k}" aria-pressed="${k === panelView()}"><svg viewBox="0 0 120 76" aria-hidden="true">${art}</svg><h3>${name}${k === panelView() ? '<span>Выбран</span>' : ''}</h3><p>${about}</p></button>`).join('')}</div>`;
+
   const store = async (catalog, text) => { await save(catalog); s.edit = ''; render(); toast(text); };
   const words = (f, name) => Object.fromEntries(CFG.languages.map((l) => [l, f.get(`${name}_${l}`) || '']));
   const code = (list, start) => { let n = list.length + 1; while (list.includes(`${start}-${n}`)) n += 1; return `${start}-${n}`; };
@@ -73,10 +95,13 @@ globalThis.AdminSettings = ({ save, render }) => {
   document.addEventListener('toggle', (e) => { const { dir } = e.target.dataset || {}; if (dir != null && e.target.isConnected) { if (e.target.open) { s.open = dir; document.querySelectorAll('.dir[open]').forEach((x) => { if (x !== e.target) x.open = false; }); } else if (s.open === dir) s.open = ''; } }, true);
 
   return {
-    reset() { s.edit = ''; },
-    view: () => `<div class="top"><h1>Настройки</h1><a class="link" href="${document.getElementById('one-file') ? 'forma.html' : 'index.html'}" target="_blank">Открыть форму</a></div><div class="tabs" role="group" aria-label="Раздел настроек">${[['services', 'Услуги и цены'], ['schedule', 'Расписание'], ['clinic', 'Контакты и скидка']].map(([id, label]) => `<button type="button" data-act="part" data-part="${id}" aria-pressed="${s.part === id}">${label}</button>`).join('')}</div>${{ services, schedule, clinic }[s.part]()}`,
+    reset() { s.edit = ''; s.look = null; },
+    view: () => `<div class="top"><h1>Настройки</h1><a class="link" href="${document.getElementById('one-file') ? 'forma.html' : 'index.html'}" target="_blank">Открыть форму</a></div><div class="tabs" role="group" aria-label="Раздел настроек">${[['services', 'Услуги и цены'], ['schedule', 'Расписание'], ['clinic', 'Контакты и скидка'], ...(look && D ? [['design', 'Дизайн формы']] : []), ['panel', 'Вид админки']].map(([id, label]) => `<button type="button" data-act="part" data-part="${id}" aria-pressed="${s.part === id}">${label}</button>`).join('')}</div>${{ services, schedule, clinic, design, panel }[s.part]()}`,
     actions: {
-      part(d) { s.part = d.part; s.edit = ''; render(); }, close() { s.edit = ''; render(); },
+      part(d) { s.part = d.part; s.edit = ''; s.look = null; render(); },
+      look(d) { s.look = { design: d.design, color: Number(d.color) }; render(); document.querySelector(`.colors [data-color="${d.color}"]`)?.focus({ preventScroll: true }); },
+      'panel-view': (d) => { if (d.v === panelView()) return; keep.set(d.v); const link = document.getElementById('view'); const done = () => { render(); document.querySelector(`[data-act=panel-view][data-v=${d.v}]`)?.focus({ preventScroll: true }); dispatchEvent(new Event('resize')); toast(`Вид: ${VIEWS[d.v][0]}`); }; link.onload = done; link.onerror = done; link.href = `view-${d.v}.css`; },
+      'look-save': () => { look.set(s.look); s.look = null; render(); toast('Дизайн сохранён. Он уже в форме записи.'); }, close() { s.edit = ''; render(); },
       'edit-set': (d) => { s.edit = d.what; if (d.what.includes('.')) [s.open] = d.what.split('.'); render(); document.querySelector('.edit input')?.focus({ preventScroll: true }); document.querySelector('.edit')?.scrollIntoView({ block: 'nearest' }); },
       toggle(d) { const c = copy(); const x = c.services[d.g].items[d.i]; x.off = !x.off; return store(c, x.off ? 'Скрыто: пациенты эту услугу не видят.' : 'Услуга снова в форме.'); },
       dayon(d) { const c = copy(); c.daysOff = c.daysOff.filter((x) => x !== d.day); return store(c, 'День снова открыт для записи.'); }

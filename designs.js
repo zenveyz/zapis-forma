@@ -100,7 +100,7 @@ globalThis.BookingDesigns = (() => {
     .dz ::placeholder { color: var(--soft-text); font-weight: 500; opacity: .8; }
     .dz .err { color: var(--bad); font-weight: 600; } .dz .consent { color: inherit; font-size: 15px; line-height: 1.4; } .dz .consent a { color: inherit; } .dz .consent input { accent-color: var(--go); } .dz .alert { margin: 0 0 12px; font-weight: 600; } .dz .alert:empty { display: none; }
     .dz .cal { border-radius: 20px; color: #1b1f24; --dark: #1b1f24; --on-dark: #fff; --tint: #eceff1; --off: #8b949b; --soft-text: #59636b; --line: #dde2e5; } .dz .cal h3 { font: 700 19px var(--text); } .dz .photo { background: var(--bg); color: inherit; }
-    @media (max-width: 640px) { .dz, .dz .panel { max-width: none; border-radius: 0; } .dz .panel { height: 100dvh; min-height: 0; box-shadow: none; } .inline.dz:not(.start) .panel { height: 640px; border-radius: 28px; } dialog.dz { width: 100vw; height: 100dvh; border-radius: 0; } dialog.dz .panel { height: 100dvh; } }
+    @media (max-width: 640px) { .dz, .dz .panel { max-width: none; border-radius: 0; } .dz .panel { height: calc(100dvh - var(--over, 0px)); min-height: 0; box-shadow: none; } .inline.dz:not(.start) .panel { height: 640px; border-radius: 28px; } dialog.dz { width: 100vw; height: 100dvh; border-radius: 0; } dialog.dz .panel { height: 100dvh; } }
     @media (prefers-reduced-motion: no-preference) { .dz .fresh { animation: dz-in .35s cubic-bezier(.2, .8, .2, 1) backwards; } @keyframes dz-in { from { opacity: 0; transform: translateY(14px); } } }
   `;
 
@@ -336,5 +336,8 @@ globalThis.BookingDesigns = (() => {
   };
   const core = (b) => b.h.core.text(chosen(b).name, b.lang);
 
-  return { TEXT, BASE, list: { chat, screens, ticket, wheel } };
+  // Цвета классического вида. Первый — свой у каждой клиники, из config.js → theme
+  const classic = [{ name: 'Основной' }, { name: 'Синий', button: '#1b3f7a', dark: '#14294d', accent: '#3a69b5', background: '#f6f8fc' },
+    { name: 'Вишнёвый', button: '#7a1f3d', dark: '#431224', accent: '#a8456a', background: '#fcf7f8' }, { name: 'Графит', button: '#2b3036', dark: '#1c2024', accent: '#5a646e', background: '#f7f8f8' }];
+  return { TEXT, BASE, classic, list: { chat, screens, ticket, wheel } };
 })();

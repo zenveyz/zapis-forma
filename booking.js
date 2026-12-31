@@ -419,7 +419,7 @@ if (typeof document !== 'undefined') (() => {
     }
     @media (max-width: 640px) {
       /* Страница, где только форма: на телефоне — на весь экран, кнопки внизу */
-      .start .panel { min-height: 100dvh; border: 0; border-radius: 0; box-shadow: none; } .start .body { display: flex; flex-direction: column; } .start .body > * { flex: none; } .start .body > .actions { margin-top: auto; }
+      .start .panel { min-height: calc(100dvh - var(--over, 0px)); border: 0; border-radius: 0; box-shadow: none; } .start .body { display: flex; flex-direction: column; } .start .body > * { flex: none; } .start .body > .actions { margin-top: auto; }
       dialog, dialog.sheet { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; } dialog header { padding-top: calc(16px + env(safe-area-inset-top)); }
       /* Выбор языка — невысокая карточка снизу, сайт за ней виден */
       dialog.sheet { height: fit-content; margin: auto 0 0; border-radius: calc(var(--r) * 1.4) calc(var(--r) * 1.4) 0 0; } dialog.sheet header { padding-top: 22px; } dialog.sheet .rows { margin-bottom: calc(20px + env(safe-area-inset-bottom)); } }
@@ -450,7 +450,7 @@ if (typeof document !== 'undefined') (() => {
       this.h = { esc, icon, ICONS, NEXT, core, CFG, DEMO, bookable };
       this.look = DESIGNS.list[design.design] || null; // null — прежний вид
       this.askLang = start && CFG.languages.length > 1;
-      const th = CFG.theme;
+      const th = this.look || !design.color ? CFG.theme : { ...CFG.theme, ...DESIGNS.classic?.[design.color] };
       const mix = (color, share) => `color-mix(in srgb, ${color} ${share}%, ${th.background})`;
       const vars = {
         '--accent': th.accent, '--dark': th.dark, '--btn': th.button, '--bg': th.background, '--r': `${Number(th.radius)}px`, '--pill': th.roundButtons ? '999px' : `${th.radius * .6}px`,
